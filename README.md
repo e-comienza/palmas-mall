@@ -129,6 +129,107 @@ Sin `CLOUDINARY_URL`, en desarrollo las imágenes van a `/public/uploads` (solo 
 - Healthcheck: **`/api/health`** (verifica app + conexión a la base de datos). Ya configurado en `railway.json`.
 - Logs: pestaña **Deployments → View logs** del servicio. Los errores de uploads, admin y sitemap se registran con prefijos `[upload]`, `[admin]`, `[storage]`.
 
+## Deploy en cPanel (palmasmall.com)
+
+Producción corre en un cPanel con CloudLinux, en `/home/palmasma/palmas-mall`. **No hay terminal**: todo se hace desde el **File Manager** y la pantalla **Setup Node.js App**. El servidor tampoco puede compilar, así que el build se hace en tu máquina y se sube ya hecho.
+
+### 1. Build local
+
+```bash
+git pull origin main
+npm install
+npm run build
+```
+
+### 2. Armar los zips
+
+Se nombran con el commit corto (`git rev-parse --short HEAD`). Hay tres tipos:
+
+| Zip | Contenido | Cuándo |
+|---|---|---|
+| `palmas-mall-<sha>.zip` | Código fuente completo, sin `node_modules` ni `.next` | Primer deploy o cuando cambian dependencias/muchos archivos |
+| `palmas-mall-next-build-<sha>.zip` | Solo `.next/` (sin `.next/cache`) | **Siempre**: cualquier cambio de código necesita el build nuevo |
+| `palmas-mall-solo-cambio-<sha>.zip` | Solo los archivos que cambiaron desde el último deploy | Fixes chicos, para que la fuente del servidor coincida con el build |
+
+```bash
+SHA=$(git rev-parse --short HEAD)
+git archive --format=zip -o palmas-mall-$SHA.zip HEAD
+zip -r palmas-mall-next-build-$SHA.zip .next -x ".next/cache/*"
+# <sha-anterior> = commit que está hoy en producción
+zip palmas-mall-solo-cambio-$SHA.zip $(git diff --name-only <sha-anterior> HEAD)
+```
+
+### 3. Subir y extraer
+
+1. En File Manager activa **Settings → Show Hidden Files** (`.next` es una carpeta oculta).
+2. **Borra la carpeta `.next` vieja** antes de extraer el build nuevo: la extracción no siempre reemplaza bien el contenido de carpetas ocultas.
+3. Sube los zips a `/home/palmasma/palmas-mall` y extráelos ahí, sobrescribiendo.
+
+### 4. Setup Node.js App
+
+- **Application startup file:** `server.js`.
+- Por qué no `next start`: Passenger entrega en `PORT` la ruta de un socket Unix, no un número, y el server de Next hace `parseInt(PORT)` → `NaN` y no arranca. `server.js` pasa el valor tal cual (ver el comentario del archivo).
+
+### 5. NPM Install
+
+Botón **Run NPM Install** del panel. Solo hace falta en el primer deploy o cuando cambia `package.json` / `package-lock.json`. El `postinstall` intenta `prisma generate`; en este servidor falla (ver el paso 6) pero está marcado como opcional para que la instalación no se caiga.
+
+### 6. Prisma (cliente generado afuera)
+
+El CLI de Prisma **no puede correr en este servidor**: instancia su motor como WebAssembly y los límites de memoria (LVE) de CloudLinux lo rechazan con:
+
+```
+RangeError: WebAssembly.Instance(): Out of memory
+```
+
+Por eso, cada vez que cambie `prisma/schema.prisma` (y en el primer deploy), después del NPM Install:
+
+1. En tu máquina, `npx prisma generate` (ya corre con `npm install`). `binaryTargets` en `schema.prisma` incluye `debian-openssl-1.1.x`, que es el runtime que Prisma detecta en este servidor.
+2. Sube el cliente generado (`node_modules/.prisma/client`) a la misma ruta en el servidor.
+3. Copia `node_modules/.prisma/client/libquery_engine-debian-openssl-1.1.x.so.node` a `prisma-engine/` (carpeta visible, ignorada por git) y súbela.
+4. Define la variable `PRISMA_QUERY_ENGINE_LIBRARY` con la ruta completa:
+   `/home/palmasma/palmas-mall/prisma-engine/libquery_engine-debian-openssl-1.1.x.so.node`.
+   Así Prisma carga el motor directo y no depende de `node_modules/.prisma`, que es oculta y poco fiable de actualizar desde el File Manager.
+
+### 7. Variables de entorno
+
+En **Setup Node.js App → Environment variables** (referencia completa en `.env.example`):
+
+```
+DATABASE_URL
+AUTH_SECRET
+NEXTAUTH_URL                = https://palmasmall.com
+AUTH_TRUST_HOST             = true
+PUBLIC_SITE_URL             = https://palmasmall.com
+ADMIN_EMAIL
+CLOUDINARY_URL / CLOUDINARY_FOLDER
+SMTP_HOST                   = localhost   ← el correo está en el mismo servidor
+SMTP_PORT                   = 25
+EMAIL_FROM / CONTACT_EMAIL_TO
+PRISMA_QUERY_ENGINE_LIBRARY = (paso 6)
+```
+
+### 8. Scripts de diagnóstico ("Run JS Script")
+
+Pensados para correrse desde el botón **Run JS Script** del panel:
+
+| Script | Para qué |
+|---|---|
+| `db:check` | Prueba la conexión a la base. `P1001` = el firewall del cPanel bloquea la salida. |
+| `net:check` | Distingue un problema de DNS de un puerto bloqueado (prueba el destino y un puerto de control). |
+| `admin:reset` | Crea el admin o le restablece la contraseña con `ADMIN_EMAIL` / `ADMIN_PASSWORD`. **Borra `ADMIN_PASSWORD` de las variables al terminar.** |
+| `db:migrate` / `db:status` | Aplica migraciones / muestra su estado. Usan el CLI de Prisma, así que pueden chocar con el mismo límite de memoria del paso 6. |
+
+La salida completa queda en **`run-quiet.log`** (raíz de la app), legible desde el File Manager cuando el panel recorta el mensaje.
+
+### 9. Reiniciar
+
+Botón **Restart** en Setup Node.js App. Verifica con `https://palmasmall.com/api/health`.
+
+### Deploy típico de un fix chico
+
+Si no cambiaron dependencias ni el schema: build → borrar `.next` → extraer `next-build` + `solo-cambio` → **Restart**. Sin NPM Install, sin Prisma, sin variables nuevas.
+
 ## Estructura del proyecto
 
 ```
