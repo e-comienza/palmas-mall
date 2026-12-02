@@ -16,7 +16,8 @@ import { Badge } from "@/components/ui/badge";
 import { getEventBySlug, getUpcomingEvents } from "@/lib/queries";
 import { getSiteSettings } from "@/lib/settings";
 import { eventJsonLd, faqJsonLd, JsonLdScript } from "@/lib/jsonld";
-import { siteUrl } from "@/lib/utils";
+import { asStringArray, siteUrl } from "@/lib/utils";
+import { LightboxGallery } from "@/components/public/lightbox-gallery";
 import { eventDateLabel, eventIsPast } from "@/lib/events";
 import { EventCard } from "@/components/public/cards";
 import { sanitizeRichText } from "@/lib/sanitize";
@@ -53,6 +54,7 @@ export default async function EventoPage({ params }: Props) {
   const otherEvents = others.filter((e) => e.id !== event.id).slice(0, 2);
   const isPast = eventIsPast(event);
   const dateLabel = eventDateLabel(event);
+  const gallery = asStringArray(event.gallery).filter(Boolean);
 
   return (
     <>
@@ -99,6 +101,15 @@ export default async function EventoPage({ params }: Props) {
                 className="prose-pm mt-8 text-mist-700"
                 dangerouslySetInnerHTML={{ __html: sanitizeRichText(event.longDescription) }}
               />
+            ) : null}
+
+            {gallery.length ? (
+              <div className="mt-10">
+                <h2 className="mb-4 font-display text-xl font-bold text-palm-950">Galería</h2>
+                <LightboxGallery
+                  images={gallery.map((url, i) => ({ url, alt: `${event.title} – foto ${i + 1}` }))}
+                />
+              </div>
             ) : null}
 
             {event.faqs.length ? (
